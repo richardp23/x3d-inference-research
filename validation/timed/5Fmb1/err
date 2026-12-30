@@ -1,0 +1,81 @@
+encode_layer_windows: GEMMA_PAIRS pairs=0 micro_batches=8 k=1 cap=0 slice=0 full_mb=1
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+encode_layer_windows: GEMMA_PAIRS pairs=0 micro_batches=8 k=1 cap=0 slice=0 full_mb=1
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+encode_layer_windows: GEMMA_PAIRS pairs=0 micro_batches=8 k=1 cap=0 slice=0 full_mb=1
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=24 n_tokens=24
+encode_layer_windows: GEMMA_PAIRS pairs=0 micro_batches=8 k=1 cap=0 slice=0 full_mb=1
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+encode_layer_windows: GEMMA_PAIRS pairs=0 micro_batches=8 k=1 cap=0 slice=0 full_mb=1
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+encode_layer_windows: GEMMA_PAIRS pairs=0 micro_batches=8 k=1 cap=0 slice=0 full_mb=1
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=128 n_tokens=128
+encode_layer_windows: GEMMA_PAIRS pairs=0 micro_batches=8 k=1 cap=0 slice=0 full_mb=1
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+encode_layer_windows: GEMMA_PAIRS pairs=0 micro_batches=8 k=1 cap=0 slice=0 full_mb=1
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+encode_layer_windows: GEMMA_PAIRS pairs=0 micro_batches=8 k=1 cap=0 slice=0 full_mb=1
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=512 n_tokens=512

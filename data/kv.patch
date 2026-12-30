@@ -1,0 +1,17 @@
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index cb3c92960..9e0d3b5fa 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -3402,8 +3402,10 @@ llm_graph_input_attn_no_cache * llm_graph_context::build_attn_inp_no_cache() con
+     // flash attention requires an f16 mask
+     const auto type_mask = cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
+ 
+-    // note: there is no KV cache, so the KV values are the tokens of the batch, padded like the KV cache (see llama_kv_cache::get_n_kv)
+-    const int64_t n_kv = GGML_PAD(n_tokens, 256);
++    // CPU flash attention handles a partial final tile for EmbeddingGemma 2.
++    const bool use_exact_kv = model.arch == LLM_ARCH_GEMMA_EMBEDDING2 &&
++        model.n_gpu_layers() == 0 && !cparams.offload_kqv && cparams.flash_attn;
++    const int64_t n_kv = use_exact_kv ? n_tokens : GGML_PAD(n_tokens, 256);
+ 
+     inp->self_attn_mask.raw = ggml_new_tensor_4d(ctx0, type_mask, n_kv, n_tokens, 1, 1);
+     ggml_set_input(inp->self_attn_mask.raw);

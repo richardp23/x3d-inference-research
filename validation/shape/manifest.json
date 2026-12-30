@@ -1,0 +1,173 @@
+{
+  "compiler": "clang version 23.1.7 (https://github.com/llvm/llvm-project 6532c21545b74e8dbc62183785d397da73e2442e)",
+  "driver": "da58f988aab36efece503cbe0ce4179d3d507103918a80f283f48c6a990b6053",
+  "src": "f188a69a9ef73e9ac405b57c82ad21928b6712d2de3b1ebf5c450fc1ce1baa4a",
+  "script": "85cf363a58c8ca13f101b4e4329d8afc7bec32f80dcd8c5a7115243be611dd71",
+  "runs": [
+    {
+      "name": "upstream",
+      "build": "base",
+      "offset": 0,
+      "size": 8,
+      "ns": [
+        24,
+        128,
+        512
+      ],
+      "flags": {}
+    },
+    {
+      "name": "single0",
+      "build": "base",
+      "offset": 0,
+      "size": 1,
+      "ns": [
+        24
+      ],
+      "flags": {}
+    },
+    {
+      "name": "single1",
+      "build": "base",
+      "offset": 1,
+      "size": 1,
+      "ns": [
+        24
+      ],
+      "flags": {}
+    },
+    {
+      "name": "single2",
+      "build": "base",
+      "offset": 2,
+      "size": 1,
+      "ns": [
+        24
+      ],
+      "flags": {}
+    },
+    {
+      "name": "single3",
+      "build": "base",
+      "offset": 3,
+      "size": 1,
+      "ns": [
+        24
+      ],
+      "flags": {}
+    },
+    {
+      "name": "single4",
+      "build": "base",
+      "offset": 4,
+      "size": 1,
+      "ns": [
+        24
+      ],
+      "flags": {}
+    },
+    {
+      "name": "single5",
+      "build": "base",
+      "offset": 5,
+      "size": 1,
+      "ns": [
+        24
+      ],
+      "flags": {}
+    },
+    {
+      "name": "single6",
+      "build": "base",
+      "offset": 6,
+      "size": 1,
+      "ns": [
+        24
+      ],
+      "flags": {}
+    },
+    {
+      "name": "single7",
+      "build": "base",
+      "offset": 7,
+      "size": 1,
+      "ns": [
+        24
+      ],
+      "flags": {}
+    },
+    {
+      "name": "k1",
+      "build": "patched",
+      "offset": 0,
+      "size": 8,
+      "ns": [
+        24
+      ],
+      "flags": {
+        "LLAMA_GEMMA_EXACT_KV": "1",
+        "GGML_LLAMAFILE_BF16_ROW_OWNER": "1",
+        "LLAMA_GEMMA_EMBED_MICROBATCH": "1",
+        "LLAMA_GEMMA_EMBED_FULL_MB": "1"
+      }
+    },
+    {
+      "name": "k8",
+      "build": "patched",
+      "offset": 0,
+      "size": 8,
+      "ns": [
+        24
+      ],
+      "flags": {
+        "LLAMA_GEMMA_EXACT_KV": "1",
+        "GGML_LLAMAFILE_BF16_ROW_OWNER": "1",
+        "LLAMA_GEMMA_EMBED_MICROBATCH": "8",
+        "LLAMA_GEMMA_EMBED_FULL_MB": "1"
+      }
+    },
+    {
+      "name": "k1_off",
+      "build": "patched",
+      "offset": 0,
+      "size": 8,
+      "ns": [
+        24
+      ],
+      "flags": {
+        "LLAMA_GEMMA_EXACT_KV": "0",
+        "GGML_LLAMAFILE_BF16_ROW_OWNER": "0",
+        "LLAMA_GEMMA_EMBED_MICROBATCH": "1",
+        "LLAMA_GEMMA_EMBED_FULL_MB": "1"
+      }
+    },
+    {
+      "name": "peers_base",
+      "build": "base",
+      "offset": 0,
+      "size": 8,
+      "ns": [
+        24
+      ],
+      "flags": {
+        "X3D_SWEEP_PROBE_PEERS": "1"
+      }
+    },
+    {
+      "name": "peers_mb1",
+      "build": "patched",
+      "offset": 0,
+      "size": 8,
+      "ns": [
+        24
+      ],
+      "flags": {
+        "LLAMA_GEMMA_EXACT_KV": "1",
+        "GGML_LLAMAFILE_BF16_ROW_OWNER": "1",
+        "LLAMA_GEMMA_EMBED_MICROBATCH": "1",
+        "LLAMA_GEMMA_EMBED_FULL_MB": "1",
+        "X3D_SWEEP_PROBE_PEERS": "1"
+      }
+    }
+  ]
+}

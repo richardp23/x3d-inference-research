@@ -1,0 +1,9 @@
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=4096 n_tokens=4096
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=4096 n_tokens=4096
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=4096 n_tokens=4096
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=192 n_tokens=192
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=192 n_tokens=192
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=192 n_tokens=192
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=1024 n_tokens=1024
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=1024 n_tokens=1024
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=1024 n_tokens=1024

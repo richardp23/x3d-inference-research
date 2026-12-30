@@ -1,0 +1,5 @@
+# Rights and attribution
+
+This local review copy grants no new public license for original material. Copyright and all applicable rights remain with their holders. Approval is pending for the proposed MIT license for original code and CC BY 4.0 for original text, figures and shareable measurements. These proposals are not grants. Confirm authorship, university obligations and any other rights before public release.
+
+The llama.cpp and GGML portions retain the [ggml authors' MIT notice](bench/llama-license.txt). The llamafile kernel portions retain the [Mozilla Foundation notice](bench/sgemm-license.txt). Preserve both with copies or substantial portions of the respective software. The experimental diffs include upstream context. Independent dependencies retain their own terms. Model weights, tokenizers, binaries, private profiles and vendor tools are excluded. Consult the model distribution before acquiring it. Derived normalized outputs and token IDs cover the eight experimental prompts and controlled peer substitutions. No user documents or retrieval corpus are included.

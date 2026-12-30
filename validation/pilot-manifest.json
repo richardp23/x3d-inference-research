@@ -1,0 +1,31 @@
+{
+  "os": "Windows-11-10.0.26300-SP0",
+  "l3": [
+    [
+      "0xffff",
+      3,
+      96
+    ],
+    [
+      "0xffff0000",
+      3,
+      32
+    ]
+  ],
+  "model": "68bae29d62fb8c7d23e98d21fd4662753ddd636e6b62b8a70dfe059a9844f216",
+  "omp": "a9fcdd5395e6146724b68ba77953338e9c460fbd05ee41e58c8fb113ff9a5e5f",
+  "base": {
+    "warm.exe": "d0078dc2117489cdd8f2764be6b3afbe23ce5f70ba898240604ef3604ad10d50",
+    "llama.dll": "ffdfd451a728bf729d87993e86170c218bbca0a6a6965ff1576c513a2230b60b",
+    "ggml.dll": "46ff7537a403f8e035bc9687af85e1c25bc959edc1a177ac8c780a00575945a1",
+    "ggml-cpu.dll": "ccbe78dc8cc9e2c916a76f7a308737da1503c701b70c2ca8d5ad64e131edd55c",
+    "ggml-base.dll": "2e7925b0647671f81db0a170d4c984829a3c7a3c0c75ecc2c23f828954feac81"
+  },
+  "patched": {
+    "warm.exe": "d0078dc2117489cdd8f2764be6b3afbe23ce5f70ba898240604ef3604ad10d50",
+    "llama.dll": "235c390f05a0eaa3d75c8b74874cf8f284be0ae0b0ec52cc11c932b863a60fac",
+    "ggml.dll": "8fbde209fd1893cda0f7b5749539ed52462fc62a56c71a55aa777e42628ec352",
+    "ggml-cpu.dll": "508ad997446e8aec2f9758feec79c2ff44c63bb96fe5c26f7cf21e2a4e750b78",
+    "ggml-base.dll": "6d325aada05f8aede4e5916cd1828f3ec549e7ae8aa878e40cd406bce4bf0ccf"
+  }
+}

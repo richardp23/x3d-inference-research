@@ -1,0 +1,6 @@
+encode_layer_windows: GEMMA_PAIRS pairs=1 micro_batches=1 k=8 cap=0 slice=0 full_mb=1
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=192 n_tokens=192
+encode_layer_windows: GEMMA_PAIRS pairs=1 micro_batches=1 k=8 cap=0 slice=0 full_mb=1
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=192 n_tokens=192
+encode_layer_windows: GEMMA_PAIRS pairs=1 micro_batches=1 k=8 cap=0 slice=0 full_mb=1
+set_input: GEMMA_EXACT_KV enabled=1 n_kv=192 n_tokens=192

@@ -1,0 +1,1439 @@
+diff --git a/ggml/src/ggml-cpu/llamafile/sgemm.cpp b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+index 256ffa451..7b7ff5501 100644
+--- a/ggml/src/ggml-cpu/llamafile/sgemm.cpp
++++ b/ggml/src/ggml-cpu/llamafile/sgemm.cpp
+@@ -561,6 +561,18 @@ static constexpr inline int64_t BLOC_POS(int64_t ib, int64_t ibN, int64_t bloc_s
+     return ib < ibN ? ib * bloc_size : ibN * bloc_size + (ib - ibN) * (bloc_size - 1);
+ }
+ 
++// Exact value "1" selects fixed weight-row owners for this multiply.
++// Unset, empty, "0", and any other value keep the shared job counter.
++// Latched once per process for the experimental harness to avoid per-matmul
++// Windows UCRT getenv() lock contention across worker threads.
++static bool llamafile_bf16_row_owner_requested() {
++    static const bool enabled = []() {
++        const char * value = ::getenv("GGML_LLAMAFILE_BF16_ROW_OWNER");
++        return value != nullptr && value[0] == '1' && value[1] == '\0';
++    }();
++    return enabled;
++}
++
+ template <int KN, typename D, typename V, typename TA, typename TB, typename TC>
+ class tinyBLAS {
+   public:
+@@ -689,39 +701,82 @@ class tinyBLAS {
+         const int64_t jj_BN = (NB_BN - (NB_BN * SIZE_BN - xtiles));
+         const int64_t nb_job = ytiles * NB_BN;
+ 
++        // Both operands are BF16 on the llamafile BF16 call. F32 and F16 use this
++        // same class and keep the claim loop even when the variable is set.
++        const bool row_owner =
++            std::is_same_v<TA, ggml_bf16_t> &&
++            std::is_same_v<TB, ggml_bf16_t> &&
++            llamafile_bf16_row_owner_requested();
++
+         if (params->ith == 0) {
+             GGML_ASSERT( jj_BN * SIZE_BN + (NB_BN - jj_BN) * (SIZE_BN - 1) == xtiles);
+-            // Every thread starts at ith, so the first unprocessed chunk is nth.  This save a bit of coordination right at the start.
+-            ggml_threadpool_chunk_set(params->threadpool, params->nth);
++            // The shared counter is only the dynamic schedule. Row owners never claim a job.
++            if (!row_owner) {
++                // Every thread starts at ith, so the first unprocessed chunk is nth.  This save a bit of coordination right at the start.
++                ggml_threadpool_chunk_set(params->threadpool, params->nth);
++            }
+         }
+ 
+         ggml_barrier(params->threadpool);
+ 
+-        int64_t job = params->ith;
+-        while (job < nb_job) {
+-            const int64_t ii = (job % ytiles) * RM * BM;
+-            const int64_t jb =  job / ytiles;
+-            const int64_t jr0 = BLOC_POS(jb  , jj_BN, SIZE_BN);
+-            const int64_t jrN = BLOC_POS(jb+1, jj_BN, SIZE_BN);
+-
+-            const int64_t jj0 = BLOC_POS(jr0, jj_RN, RN);
+-            const int64_t jj2 = BLOC_POS(jrN, jj_RN, RN);
+-            const int64_t jj1 = jj2 < jj_RN * RN ? jj2 : jj_RN * RN;
+-
+-            for (int64_t bi = 0; bi < BM * RM; bi += RM) {
+-                int64_t jj = jj0;
+-                for (; jj < jj1; jj += RN) {
+-                    gemm_bloc<RM, RN>(ii + bi, jj);
+-                }
+-                if constexpr (RN > 1) {
+-                    for (; jj < jj2; jj += RN - 1) {
+-                        gemm_bloc<RM, RN-1>(ii + bi, jj);
++        if (row_owner) {
++            // Worker ith owns [y0, y1). Each owned weight-row tile visits every activation panel.
++            const int64_t ith = params->ith;
++            const int64_t nth = params->nth;
++            const int64_t y0 = (ytiles * ith) / nth;
++            const int64_t y1 = (ytiles * (ith + 1)) / nth;
++
++            for (int64_t y = y0; y < y1; ++y) {
++                for (int64_t jb = 0; jb < NB_BN; ++jb) {
++                    const int64_t ii = y * RM * BM;
++                    const int64_t jr0 = BLOC_POS(jb  , jj_BN, SIZE_BN);
++                    const int64_t jrN = BLOC_POS(jb+1, jj_BN, SIZE_BN);
++
++                    const int64_t jj0 = BLOC_POS(jr0, jj_RN, RN);
++                    const int64_t jj2 = BLOC_POS(jrN, jj_RN, RN);
++                    const int64_t jj1 = jj2 < jj_RN * RN ? jj2 : jj_RN * RN;
++
++                    for (int64_t bi = 0; bi < BM * RM; bi += RM) {
++                        int64_t jj = jj0;
++                        for (; jj < jj1; jj += RN) {
++                            gemm_bloc<RM, RN>(ii + bi, jj);
++                        }
++                        if constexpr (RN > 1) {
++                            for (; jj < jj2; jj += RN - 1) {
++                                gemm_bloc<RM, RN-1>(ii + bi, jj);
++                            }
++                        }
++                        GGML_ASSERT(jj == jj2);
+                     }
+                 }
+-                GGML_ASSERT(jj == jj2);
+             }
++        } else {
++            int64_t job = params->ith;
++            while (job < nb_job) {
++                const int64_t ii = (job % ytiles) * RM * BM;
++                const int64_t jb =  job / ytiles;
++                const int64_t jr0 = BLOC_POS(jb  , jj_BN, SIZE_BN);
++                const int64_t jrN = BLOC_POS(jb+1, jj_BN, SIZE_BN);
++
++                const int64_t jj0 = BLOC_POS(jr0, jj_RN, RN);
++                const int64_t jj2 = BLOC_POS(jrN, jj_RN, RN);
++                const int64_t jj1 = jj2 < jj_RN * RN ? jj2 : jj_RN * RN;
++
++                for (int64_t bi = 0; bi < BM * RM; bi += RM) {
++                    int64_t jj = jj0;
++                    for (; jj < jj1; jj += RN) {
++                        gemm_bloc<RM, RN>(ii + bi, jj);
++                    }
++                    if constexpr (RN > 1) {
++                        for (; jj < jj2; jj += RN - 1) {
++                            gemm_bloc<RM, RN-1>(ii + bi, jj);
++                        }
++                    }
++                    GGML_ASSERT(jj == jj2);
++                }
+ 
+-            job = ggml_threadpool_chunk_add(params->threadpool, 1);
++                job = ggml_threadpool_chunk_add(params->threadpool, 1);
++            }
+         }
+ 
+         ggml_barrier(params->threadpool);
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index c556c7f4c..f82a3172b 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -17,6 +17,7 @@
+ #include <algorithm>
+ #include <cinttypes>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstring>
+ #include <limits>
+ #include <stdexcept>
+@@ -2101,6 +2102,570 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
+     return res;
+ }
+ 
++static int gemma_embed_window_from_env(const llama_model & model) {
++    const char * env = std::getenv("LLAMA_GEMMA_EMBED_WINDOW");
++    if (env == nullptr || env[0] == '\0') {
++        return 0;
++    }
++
++    for (const char * p = env; *p != '\0'; ++p) {
++        if (*p < '0' || *p > '9') {
++            LLAMA_LOG_ERROR("%s: LLAMA_GEMMA_EMBED_WINDOW=%s is not an integer from 0 through %d\n",
++                    __func__, env, (int) model.hparams.n_layer());
++            return -1;
++        }
++    }
++    if (std::strlen(env) > 9) {
++        LLAMA_LOG_ERROR("%s: LLAMA_GEMMA_EMBED_WINDOW=%s is out of range\n", __func__, env);
++        return -1;
++    }
++
++    const int value = std::atoi(env);
++    if (value == 0) {
++        return 0;
++    }
++
++    const int n_layer = (int) model.hparams.n_layer();
++    if (model.arch != LLM_ARCH_GEMMA_EMBEDDING2 || value < 1 || value > n_layer) {
++        LLAMA_LOG_ERROR("%s: LLAMA_GEMMA_EMBED_WINDOW=%s is not a window from 1 through %d for EmbeddingGemma 2\n",
++                __func__, env, n_layer);
++        return -1;
++    }
++    return value;
++}
++
++static int gemma_status_code(ggml_status status) {
++    switch (status) {
++        case GGML_STATUS_ABORTED:      return  2;
++        case GGML_STATUS_ALLOC_FAILED: return -2;
++        case GGML_STATUS_FAILED:       return -3;
++        case GGML_STATUS_SUCCESS:      break;
++    }
++    GGML_ABORT("should not happen");
++}
++
++// A switch is on only when the value is exactly "1".
++// Unset, empty, "0", and any other value are off.
++static bool gemma_env_is_one(const char * name) {
++    const char * value = std::getenv(name);
++    return value != nullptr && value[0] == '1' && value[1] == '\0';
++}
++
++// The legacy pair alias stops at this token count. A longer request stays alone
++// so that alias is not asked to hold two long checkpoints. An explicit
++// LLAMA_GEMMA_EMBED_MICROBATCH value does not use this cap.
++static const uint32_t GEMMA_PAIR_MAX_TOKENS = 96;
++
++// 1, 2, 4, or 8. Returns -1 when MICROBATCH is set to anything else.
++// PAIR=1 is an alias for 2 only while MICROBATCH is unset, and only that alias
++// keeps the 96-token cap. cap_tokens is false for an explicit size, including 1.
++static int gemma_microbatch_k(bool & cap_tokens) {
++    cap_tokens = false;
++    const char * mb = std::getenv("LLAMA_GEMMA_EMBED_MICROBATCH");
++    if (mb != nullptr && mb[0] != '\0') {
++        if ((mb[0] == '1' || mb[0] == '2' || mb[0] == '4' || mb[0] == '8') && mb[1] == '\0') {
++            return mb[0] - '0';
++        }
++        LLAMA_LOG_ERROR("%s: LLAMA_GEMMA_EMBED_MICROBATCH=%s is not 1, 2, 4, or 8\n", __func__, mb);
++        return -1;
++    }
++    if (gemma_env_is_one("LLAMA_GEMMA_EMBED_PAIR")) {
++        cap_tokens = true;
++        return 2;
++    }
++    return 1;
++}
++
++// A candidate can join the lead request when both are single sequences of the
++// same token count and the same position width. Sequence ids must differ so the
++// attention mask can keep them apart. The 96-token cap applies only for the
++// legacy pair alias.
++static bool gemma_can_join(const llama_ubatch & a, const llama_ubatch & b, bool cap_tokens) {
++    if (!a.data || !b.data || !a.token || !b.token || !a.seq_id || !b.seq_id || !a.pos || !b.pos) {
++        return false;
++    }
++    if (a.n_seqs_unq != 1 || b.n_seqs_unq != 1 || !a.seq_id_unq || !b.seq_id_unq) {
++        return false;
++    }
++    if (a.n_tokens == 0 || a.n_tokens != b.n_tokens) {
++        return false;
++    }
++    if (cap_tokens && a.n_tokens > GEMMA_PAIR_MAX_TOKENS) {
++        return false;
++    }
++    if (a.n_pos == 0 || a.n_pos != b.n_pos) {
++        return false;
++    }
++    if (a.seq_id_unq[0] == b.seq_id_unq[0]) {
++        return false;
++    }
++    if (a.embd || b.embd || a.embd_state || b.embd_state || a.embd_row || b.embd_row) {
++        return false;
++    }
++    if (a.type || b.type || a.span || b.span || a.attn_scope || b.attn_scope) {
++        return false;
++    }
++    if (a.data->n_seq_id.size() != a.n_tokens || b.data->n_seq_id.size() != b.n_tokens) {
++        return false;
++    }
++    if (a.data->seq_id_data.empty() || b.data->seq_id_data.empty()) {
++        return false;
++    }
++    return true;
++}
++
++// One micro-batch. Tokens are the first request, then the next, through n_group.
++// b_equal_seqs stays 0 so the next group of the same shape can reuse the graph.
++// n_seq_tokens is 1, matching the fused splitter, so pooling visits every token.
++static llama_ubatch gemma_concat_group(const llama_ubatch * group, size_t n_group) {
++    GGML_ASSERT(group != nullptr && n_group >= 2);
++    auto udata = std::make_shared<llama_ubatch::data_t>();
++    uint32_t n_tokens = 0;
++    for (size_t g = 0; g < n_group; ++g) {
++        n_tokens += group[g].n_tokens;
++    }
++    const uint32_t n_pos = group[0].n_pos;
++
++    for (size_t g = 0; g < n_group; ++g) {
++        const llama_ubatch & src = group[g];
++        udata->token.insert(udata->token.end(), src.data->token.begin(), src.data->token.end());
++        udata->n_seq_id.insert(udata->n_seq_id.end(), src.data->n_seq_id.begin(), src.data->n_seq_id.end());
++        udata->output.insert(udata->output.end(), src.data->output.begin(), src.data->output.end());
++        udata->batch_idxs.insert(udata->batch_idxs.end(), src.data->batch_idxs.begin(), src.data->batch_idxs.end());
++        udata->seq_id_data.insert(udata->seq_id_data.end(), src.data->seq_id_data.begin(), src.data->seq_id_data.end());
++        udata->seq_id_unq.insert(udata->seq_id_unq.end(), src.data->seq_id_unq.begin(), src.data->seq_id_unq.end());
++    }
++
++    udata->pos.resize((size_t) n_tokens * n_pos);
++    for (uint32_t j = 0; j < n_pos; ++j) {
++        llama_pos * dst = udata->pos.data() + (size_t) j * n_tokens;
++        uint32_t filled = 0;
++        for (size_t g = 0; g < n_group; ++g) {
++            const llama_ubatch & src = group[g];
++            const llama_pos * src_pos = src.pos + (size_t) j * src.n_tokens;
++            std::copy_n(src_pos, src.n_tokens, dst + filled);
++            filled += src.n_tokens;
++        }
++    }
++
++    udata->seq_id.resize(n_tokens);
++    llama_seq_id * cursor = udata->seq_id_data.data();
++    for (uint32_t i = 0; i < n_tokens; ++i) {
++        udata->seq_id[i] = cursor;
++        cursor += udata->n_seq_id[i];
++    }
++    GGML_ASSERT(cursor == udata->seq_id_data.data() + udata->seq_id_data.size());
++
++    std::sort(udata->seq_id_unq.begin(), udata->seq_id_unq.end());
++    udata->seq_id_unq.erase(std::unique(udata->seq_id_unq.begin(), udata->seq_id_unq.end()), udata->seq_id_unq.end());
++
++    udata->seq_idx.assign(LLAMA_MAX_SEQ, -1);
++    for (size_t s = 0; s < udata->seq_id_unq.size(); ++s) {
++        const llama_seq_id id = udata->seq_id_unq[s];
++        GGML_ASSERT(id >= 0 && id < LLAMA_MAX_SEQ);
++        udata->seq_idx[id] = (int32_t) s;
++    }
++
++    llama_ubatch res{};
++    res.b_equal_seqs = 0;
++    res.n_tokens     = n_tokens;
++    res.n_seq_tokens = 1;
++    res.n_seqs       = n_tokens;
++    res.n_seqs_unq   = (uint32_t) udata->seq_id_unq.size();
++    res.n_pos        = n_pos;
++    res.token        = udata->token.empty() ? nullptr : udata->token.data();
++    res.embd         = nullptr;
++    res.embd_state   = nullptr;
++    res.embd_row     = nullptr;
++    res.pos          = udata->pos.data();
++    res.n_seq_id     = udata->n_seq_id.data();
++    res.seq_id       = udata->seq_id.data();
++    res.seq_id_unq   = udata->seq_id_unq.data();
++    res.seq_idx      = udata->seq_idx.data();
++    res.output       = udata->output.empty() ? nullptr : udata->output.data();
++    res.type         = nullptr;
++    res.span         = nullptr;
++    res.span_type    = nullptr;
++    res.attn_scope   = nullptr;
++    res.data         = std::move(udata);
++    return res;
++}
++
++static bool gemma_copy_f32(ggml_backend_sched_t sched, ggml_tensor * tensor, std::vector<float> & dst) {
++    if (!tensor || tensor->type != GGML_TYPE_F32 || !ggml_is_contiguous(tensor)) {
++        LLAMA_LOG_ERROR("%s: checkpoint tensor is missing or is not dense f32\n", __func__);
++        return false;
++    }
++    const size_t n = (size_t) ggml_nelements(tensor);
++    if (ggml_nbytes(tensor) != n * sizeof(float)) {
++        LLAMA_LOG_ERROR("%s: checkpoint tensor has padding\n", __func__);
++        return false;
++    }
++    if (!ggml_backend_sched_get_tensor_backend(sched, tensor)) {
++        LLAMA_LOG_ERROR("%s: checkpoint tensor has no backend\n", __func__);
++        return false;
++    }
++    dst.resize(n);
++    ggml_backend_sched_synchronize(sched);
++    ggml_backend_tensor_get(tensor, dst.data(), 0, n * sizeof(float));
++    return true;
++}
++
++int llama_context::gemma_store_output(const llama_ubatch & ub, ggml_tensor * t_embd) {
++    const auto & hparams = model.hparams;
++    const uint32_t n_embd_out = hparams.n_embd_out();
++    std::vector<float> raw;
++    if (!gemma_copy_f32(sched.get(), t_embd, raw)) {
++        return -3;
++    }
++
++    switch (cparams.pooling_type) {
++        case LLAMA_POOLING_TYPE_NONE:
++            {
++                if (raw.size() < (size_t) ub.n_tokens * n_embd_out || !ub.data) {
++                    LLAMA_LOG_ERROR("%s: token embedding rows are short\n", __func__);
++                    return -3;
++                }
++                if (!embd.data) {
++                    break;
++                }
++                for (uint32_t i = 0; i < ub.n_tokens; ++i) {
++                    const int32_t batch_index = ub.data->batch_idxs[i];
++                    if (batch_index < 0 || (size_t) batch_index >= output_ids.size()) {
++                        LLAMA_LOG_ERROR("%s: token embedding row is outside the batch\n", __func__);
++                        return -3;
++                    }
++                    const size_t slot = (size_t) output_ids[batch_index];
++                    if ((slot + 1) * n_embd_out > embd.size) {
++                        LLAMA_LOG_ERROR("%s: token embedding output buffer is short\n", __func__);
++                        return -3;
++                    }
++                    std::copy_n(raw.data() + (size_t) i * n_embd_out, n_embd_out, embd.data + slot * n_embd_out);
++                }
++            } break;
++        case LLAMA_POOLING_TYPE_MEAN:
++        case LLAMA_POOLING_TYPE_CLS:
++        case LLAMA_POOLING_TYPE_LAST:
++        case LLAMA_POOLING_TYPE_RANK:
++            {
++                const uint32_t width = cparams.pooling_type == LLAMA_POOLING_TYPE_RANK ? hparams.n_cls_out : n_embd_out;
++                for (uint32_t s = 0; s < ub.n_seqs_unq; ++s) {
++                    const llama_seq_id seq_id = ub.seq_id_unq[s];
++                    const int32_t seq_idx = ub.seq_idx[seq_id];
++                    const size_t off = (size_t) width * (size_t) seq_idx;
++                    if (seq_idx < 0 || off + width > raw.size()) {
++                        LLAMA_LOG_ERROR("%s: pooled row for sequence %d is outside the embedding output\n", __func__, (int) seq_id);
++                        return -3;
++                    }
++                    embd_seq[seq_id].assign(raw.begin() + off, raw.begin() + off + width);
++                }
++            } break;
++        case LLAMA_POOLING_TYPE_UNSPECIFIED:
++            GGML_ABORT("unknown pooling type");
++    }
++    return 0;
++}
++
++int llama_context::encode_layer_windows(int window, bool full_mb, bool slice) {
++    // The slice flag is part of the window graph key. Clear it on every exit
++    // so a later fused encode does not keep a band-sized graph identity.
++    struct clear_slice {
++        bool & slot;
++        explicit clear_slice(bool & slot) : slot(slot) { slot = false; }
++        ~clear_slice() { slot = false; }
++    } clear_slice{ gemma_slice };
++    if (full_mb) {
++        // The full graph builds the per-layer stack itself. There is no host
++        // checkpoint to slice, including when the caller also set SLICE=1.
++        slice = false;
++    }
++    if (!cparams.embeddings) {
++        LLAMA_LOG_ERROR("%s: layer windows require an embedding context\n", __func__);
++        return -1;
++    }
++    if (balloc->has_spans()) {
++        LLAMA_LOG_ERROR("%s: layer windows do not split pool spans\n", __func__);
++        return -1;
++    }
++
++    const auto & hparams = model.hparams;
++    const int n_layer = (int) hparams.n_layer();
++    const int64_t n_embd = hparams.n_embd;
++    const int64_t n_embd_per_layer = hparams.n_embd_per_layer;
++
++    // The integer window is the whole policy choice. These ranges are arithmetic.
++    // No graph is built in order to choose them. A full-model micro-batch has
++    // no bands: one ordinary graph replaces the prologue, windows, and epilogue.
++    struct gemma_range { int il0; int il1; };
++    std::vector<gemma_range> ranges;
++    if (full_mb) {
++        LLAMA_LOG_INFO("%s: full-model micro-batch, no staged checkpoints\n", __func__);
++    } else {
++        if (window < 1) {
++            LLAMA_LOG_ERROR("%s: layer windows need a positive window\n", __func__);
++            return -1;
++        }
++        for (int il0 = 0; il0 < n_layer; ) {
++            const int il1 = std::min(il0 + window, n_layer);
++            ranges.push_back({ il0, il1 });
++            il0 = il1;
++        }
++        LLAMA_LOG_INFO("%s: window = %d, layers = %d, ranges = %zu (last width %d) slice=%d\n",
++                __func__, window, n_layer, ranges.size(), ranges.empty() ? 0 : ranges.back().il1 - ranges.back().il0,
++                slice ? 1 : 0);
++    }
++
++    gemma_stage = LLM_GEMMA_EMBED_FULL;
++    gemma_il0 = 0;
++    gemma_il1 = n_layer;
++    gemma_host.hidden = nullptr;
++    gemma_host.per_layer = nullptr;
++
++    balloc->split_reset();
++    std::vector<llama_ubatch> singles;
++    std::vector<llama_seq_id> seen;
++    while (true) {
++        llama_ubatch ub = balloc->split_seq(cparams.n_ubatch);
++        if (ub.n_tokens == 0) {
++            break;
++        }
++        if (ub.n_seqs_unq != 1 || !ub.seq_id_unq || !ub.data) {
++            LLAMA_LOG_ERROR("%s: a layer window starts from one request per split\n", __func__);
++            return -1;
++        }
++        const llama_seq_id seq_id = ub.seq_id_unq[0];
++        for (llama_seq_id prev : seen) {
++            if (prev == seq_id) {
++                LLAMA_LOG_ERROR("%s: sequence %d is longer than n_ubatch = %u, so it was split. Increase n_ubatch\n",
++                        __func__, (int) seq_id, cparams.n_ubatch);
++                return -1;
++            }
++        }
++        seen.push_back(seq_id);
++        // The mask is rewritten for each micro-batch. Sequence id is not part of the graph shape,
++        // so equal-length requests can reuse one window graph.
++        ub.b_equal_seqs = 0;
++        singles.push_back(std::move(ub));
++    }
++    if (singles.empty()) {
++        LLAMA_LOG_ERROR("%s: layer window batch is empty\n", __func__);
++        return -1;
++    }
++
++    // Micro-batching. Up to k adjacent requests of the same length share one prologue,
++    // one window, and one epilogue. The attention mask still drops tokens whose
++    // sequence ids differ, so requests in the group do not attend to each other.
++    // A different length, a repeated sequence id, and a leftover tail each start
++    // their own group. k == 1 leaves every request alone.
++    bool cap_tokens = false;
++    const int micro_k = gemma_microbatch_k(cap_tokens);
++    if (micro_k < 0) {
++        return -1;
++    }
++    std::vector<llama_ubatch> parts;
++    size_t n_groups = 0;
++    if (micro_k <= 1) {
++        parts = std::move(singles);
++    } else {
++        for (size_t i = 0; i < singles.size();) {
++            size_t n = 1;
++            while (n < (size_t) micro_k && i + n < singles.size()) {
++                if (!gemma_can_join(singles[i], singles[i + n], cap_tokens)) {
++                    break;
++                }
++                const llama_seq_id id = singles[i + n].seq_id_unq[0];
++                bool unique = true;
++                for (size_t p = 1; p < n; ++p) {
++                    if (singles[i + p].seq_id_unq[0] == id) {
++                        unique = false;
++                        break;
++                    }
++                }
++                if (!unique) {
++                    break;
++                }
++                ++n;
++            }
++            if (n == 1) {
++                parts.push_back(std::move(singles[i]));
++                i += 1;
++            } else {
++                parts.push_back(gemma_concat_group(&singles[i], n));
++                ++n_groups;
++                i += n;
++            }
++        }
++    }
++    // "pairs" remains the count of micro-batches that hold more than one request,
++    // so a size of 2 still reports one pair per grouped batch.
++    // slice and full_mb are the effective switches. SLICE stays 0 when FULL_MB
++    // is on, because that path does not upload a per-layer checkpoint.
++    LLAMA_LOG_INFO("%s: GEMMA_PAIRS pairs=%zu micro_batches=%zu k=%d cap=%d slice=%d full_mb=%d\n",
++            __func__, n_groups, parts.size(), micro_k, cap_tokens ? 1 : 0, slice ? 1 : 0, full_mb ? 1 : 0);
++
++    const uint32_t n_tokens = balloc->get_n_tokens();
++    if (!embd_seq.empty() || !embd_span.empty()) {
++        synchronize();
++    }
++    embd_seq.clear();
++    embd_span.clear();
++
++    if (t_compute_start_us == 0) {
++        t_compute_start_us = ggml_time_us();
++    }
++    sched_reserve();
++    n_queued_tokens += n_tokens;
++
++    const uint32_t n_outputs_all = balloc->get_n_outputs();
++    if (output_reserve(n_outputs_all) < n_outputs_all) {
++        LLAMA_LOG_ERROR("%s: could not reserve space for batch with %u outputs\n", __func__, n_outputs_all);
++        return -2;
++    }
++    const auto & out_ids = balloc->get_out_ids();
++    if (out_ids.size() != n_outputs_all) {
++        LLAMA_LOG_ERROR("%s: split covered %zu outputs, batch has %u\n", __func__, out_ids.size(), n_outputs_all);
++        return -1;
++    }
++    for (uint32_t i = 0; i < n_outputs_all; ++i) {
++        output_ids[out_ids[i]] = i;
++    }
++
++    struct restore_causal {
++        bool & slot;
++        bool saved;
++        ~restore_causal() { slot = saved; }
++    } causal{ cparams.causal_attn, cparams.causal_attn };
++    cparams.causal_attn = false;
++
++    if (full_mb) {
++        gemma_stage = LLM_GEMMA_EMBED_FULL;
++        gemma_il0 = 0;
++        gemma_il1 = n_layer;
++        gemma_host.hidden = nullptr;
++        gemma_host.per_layer = nullptr;
++        for (size_t r = 0; r < parts.size(); ++r) {
++            const llama_ubatch & ub = parts[r];
++            ggml_status status = GGML_STATUS_FAILED;
++            n_outputs = ub.n_tokens;
++            llm_graph_result * res = process_ubatch(ub, LLM_GRAPH_TYPE_ENCODER, nullptr, status);
++            if (!res) {
++                return gemma_status_code(status);
++            }
++            ggml_tensor * t_embd = res->get_embd_pooled() ? res->get_embd_pooled() : res->get_embd();
++            const int stored = gemma_store_output(ub, t_embd);
++            if (stored != 0) {
++                return stored;
++            }
++        }
++        n_outputs = n_outputs_all;
++        gemma_host.hidden = nullptr;
++        gemma_host.per_layer = nullptr;
++        return 0;
++    }
++
++    struct gemma_req {
++        std::vector<float> hidden;
++        std::vector<float> per_layer;
++    };
++    std::vector<gemma_req> reqs(parts.size());
++
++    gemma_stage = LLM_GEMMA_EMBED_PROLOGUE;
++    gemma_il0 = 0;
++    gemma_il1 = 0;
++    gemma_host.hidden = nullptr;
++    gemma_host.per_layer = nullptr;
++    for (size_t r = 0; r < parts.size(); ++r) {
++        ggml_status status = GGML_STATUS_FAILED;
++        n_outputs = parts[r].n_tokens;
++        llm_graph_result * res = process_ubatch(parts[r], LLM_GRAPH_TYPE_ENCODER, nullptr, status);
++        if (!res) {
++            return gemma_status_code(status);
++        }
++        const int64_t n_tok = parts[r].n_tokens;
++        std::vector<float> hidden;
++        std::vector<float> per_layer;
++        if (!gemma_copy_f32(sched.get(), res->get_embd(), hidden) ||
++            !gemma_copy_f32(sched.get(), res->t_gemma_per_layer, per_layer)) {
++            return -3;
++        }
++        if ((int64_t) hidden.size() != n_embd * n_tok ||
++            (int64_t) per_layer.size() != n_embd_per_layer * n_tok * n_layer) {
++            LLAMA_LOG_ERROR("%s: prologue checkpoint for request %zu has the wrong size\n", __func__, r);
++            return -3;
++        }
++        reqs[r].hidden.swap(hidden);
++        reqs[r].per_layer.swap(per_layer);
++    }
++
++    for (const gemma_range range : ranges) {
++        gemma_stage = LLM_GEMMA_EMBED_WINDOW;
++        gemma_il0 = range.il0;
++        gemma_il1 = range.il1;
++        gemma_slice = slice;
++        const int upload_layers = slice ? (range.il1 - range.il0) : n_layer;
++        LLAMA_LOG_INFO("%s: GEMMA_SLICE enabled=%d il0=%d il1=%d upload_layers=%d stack_layers=%d\n",
++                __func__, slice ? 1 : 0, range.il0, range.il1, upload_layers, n_layer);
++        for (size_t r = 0; r < parts.size(); ++r) {
++            const int64_t n_tok = parts[r].n_tokens;
++            const int64_t stride = n_embd_per_layer * n_tok;
++            const int64_t layer0 = slice ? (int64_t) range.il0 : 0;
++            const int64_t n_upload = upload_layers;
++            if (stride <= 0 || layer0 < 0 ||
++                layer0 * stride + n_upload * stride > (int64_t) reqs[r].per_layer.size()) {
++                LLAMA_LOG_ERROR("%s: per-layer slice [%d, %d) does not fit the checkpoint of request %zu\n",
++                        __func__, range.il0, range.il1, r);
++                return -3;
++            }
++            gemma_host.hidden = reqs[r].hidden.data();
++            // Unsliced windows pass the whole stack. A sliced band passes the
++            // contiguous layers that start at il0. The graph input is that size.
++            gemma_host.per_layer = reqs[r].per_layer.data() + layer0 * stride;
++            ggml_status status = GGML_STATUS_FAILED;
++            n_outputs = parts[r].n_tokens;
++            llm_graph_result * res = process_ubatch(parts[r], LLM_GRAPH_TYPE_ENCODER, nullptr, status);
++            if (!res) {
++                return gemma_status_code(status);
++            }
++            std::vector<float> hidden;
++            if (!gemma_copy_f32(sched.get(), res->get_embd(), hidden)) {
++                return -3;
++            }
++            if ((int64_t) hidden.size() != n_embd * n_tok) {
++                LLAMA_LOG_ERROR("%s: window [%d, %d) changed the hidden width of request %zu\n",
++                        __func__, range.il0, range.il1, r);
++                return -3;
++            }
++            reqs[r].hidden.swap(hidden);
++        }
++    }
++
++    gemma_slice = false;
++    gemma_stage = LLM_GEMMA_EMBED_EPILOGUE;
++    gemma_il0 = 0;
++    gemma_il1 = 0;
++    gemma_host.per_layer = nullptr;
++    for (size_t r = 0; r < parts.size(); ++r) {
++        gemma_host.hidden = reqs[r].hidden.data();
++        const llama_ubatch & ub = parts[r];
++        ggml_status status = GGML_STATUS_FAILED;
++        n_outputs = ub.n_tokens;
++        llm_graph_result * res = process_ubatch(ub, LLM_GRAPH_TYPE_ENCODER, nullptr, status);
++        if (!res) {
++            return gemma_status_code(status);
++        }
++        ggml_tensor * t_embd = res->get_embd_pooled() ? res->get_embd_pooled() : res->get_embd();
++        const int stored = gemma_store_output(ub, t_embd);
++        if (stored != 0) {
++            return stored;
++        }
++    }
++
++    n_outputs = n_outputs_all;
++    gemma_host.hidden = nullptr;
++    gemma_host.per_layer = nullptr;
++    return 0;
++}
++
+ int llama_context::encode(const llama_batch_ext & batch_inp) {
+     if (batch_inp.tokens.empty()) {
+         LLAMA_LOG_ERROR("%s: n_tokens == 0\n", __func__);
+@@ -2136,6 +2701,37 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
+         return -1;
+     }
+ 
++    // Read once per call. A previous window must not stick to the next encode.
++    gemma_stage = LLM_GEMMA_EMBED_FULL;
++    gemma_il0 = 0;
++    gemma_il1 = (int32_t) hparams.n_layer();
++    gemma_host.hidden = nullptr;
++    gemma_host.per_layer = nullptr;
++
++    const int gemma_window = gemma_embed_window_from_env(model);
++    if (gemma_window < 0) {
++        return -1;
++    }
++    // FULL_MB=1 is the window-24 schedule without staged checkpoint copies:
++    // the same micro-batch groups, one ordinary full-model graph each.
++    // A layer window set beside it is not applied. Only the exact value "1"
++    // turns the switch on. SLICE=1 uploads the current band and leaves the
++    // full-model path unchanged.
++    const bool full_mb = gemma_env_is_one("LLAMA_GEMMA_EMBED_FULL_MB");
++    if (full_mb) {
++        if (model.arch != LLM_ARCH_GEMMA_EMBEDDING2) {
++            LLAMA_LOG_ERROR("%s: LLAMA_GEMMA_EMBED_FULL_MB=1 applies only to EmbeddingGemma 2\n", __func__);
++            return -1;
++        }
++        if (gemma_env_is_one("LLAMA_GEMMA_EMBED_SLICE")) {
++            LLAMA_LOG_INFO("%s: GEMMA_SLICE is not used with GEMMA_FULL_MB\n", __func__);
++        }
++        return encode_layer_windows(0, true, false);
++    }
++    if (gemma_window > 0) {
++        return encode_layer_windows(gemma_window, false, gemma_env_is_one("LLAMA_GEMMA_EMBED_SLICE"));
++    }
++
+     const uint32_t n_tokens = balloc->get_n_tokens();
+ 
+     // [TAG_NO_CACHE_PAD]
+@@ -3327,7 +3923,7 @@ llm_graph_params llama_context::graph_params(
+                       const llama_ubatch & ubatch,
+             const llama_memory_context_i * mctx,
+                           llm_graph_type   gtype) const {
+-    return {
++    llm_graph_params params = {
+         /*.model       =*/ &model,
+         /*.cparams     =*/ cparams,
+         /*.ubatch      =*/ ubatch,
+@@ -3349,6 +3945,24 @@ llm_graph_params llama_context::graph_params(
+         /*.cb          =*/ graph_get_cb(),
+         /*.res         =*/ res,
+     };
++
++    params.gemma_stage = gemma_stage;
++    params.gemma_host = &gemma_host;
++    params.gemma_slice = gemma_slice;
++    if (gemma_stage == LLM_GEMMA_EMBED_FULL) {
++        // Every fused graph shares one key, so today's reuse is unchanged.
++        params.gemma_il0 = 0;
++        params.gemma_il1 = (int32_t) model.hparams.n_layer();
++    } else {
++        params.gemma_il0 = gemma_il0;
++        params.gemma_il1 = gemma_il1;
++        // Prologue and window graphs copy the hidden state. Pooling runs once, in the epilogue.
++        if (gemma_stage == LLM_GEMMA_EMBED_PROLOGUE || gemma_stage == LLM_GEMMA_EMBED_WINDOW) {
++            params.cparams.embeddings = false;
++        }
++    }
++
++    return params;
+ }
+ 
+ void llama_context::sched_graph_realloc(ggml_backend_sched_t sched, ggml_cgraph * gf, bool backend_ids_changed, bool graph_size_changed, void * user_data) {
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 2fe0db377..3023ac724 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -300,6 +300,18 @@ private:
+             const llama_memory_context_i * mctx,
+                           llm_graph_type   gtype) const;
+ 
++    // Cohort schedule for EmbeddingGemma 2. Checkpoints live only for this call.
++    // LLAMA_GEMMA_EMBED_MICROBATCH is 1, 2, 4, or 8: that many adjacent
++    // equal-length requests share one micro-batch. Unset means 1, except
++    // LLAMA_GEMMA_EMBED_PAIR=1, which still means 2 and still stops at 96 tokens.
++    // An explicit micro-batch size has no token cap.
++    // full_mb runs one ordinary full-model graph per micro-batch and skips the
++    // staged checkpoint copies. slice uploads only the layers in the current band.
++    int encode_layer_windows(int window, bool full_mb, bool slice);
++
++    // Copy one micro-batch's pooled or token embedding into the context outputs.
++    int gemma_store_output(const llama_ubatch & ub, ggml_tensor * t_embd);
++
+     llm_graph_cb graph_get_cb() const;
+ 
+     // parameters defining the backend scheduler instance
+@@ -536,4 +548,14 @@ private:
+     mutable int32_t n_eval   = 0; // number of eval calls
+ 
+     mutable int32_t n_reused = 0; // number of times the previous graph was reused
++
++    // Layer-window schedule for the encode that is running. FULL leaves the
++    // fused graph in place. The host struct is mutable so a const graph_params
++    // can hand its address to a graph that writes the current request's bytes.
++    // gemma_slice is true only while a window band is uploading its own layers.
++    int32_t gemma_stage = LLM_GEMMA_EMBED_FULL;
++    int32_t gemma_il0 = 0;
++    int32_t gemma_il1 = 0;
++    bool gemma_slice = false;
++    mutable llm_gemma_embed_host gemma_host;
+ };
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index cb3c92960..355acb64f 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -19,6 +19,7 @@
+ 
+ #include <cassert>
+ #include <cmath>
++#include <cstdlib>
+ #include <algorithm>
+ #include <array>
+ #include <cstring>
+@@ -513,6 +514,27 @@ void llm_graph_input_mean::set_input(const llama_ubatch * ubatch) {
+     }
+ }
+ 
++bool llm_graph_input_mean::can_reuse(const llm_graph_params & params) {
++    // The mean weights are a graph input. set_input rewrites them for the next
++    // batch. The rows are a fixed count while span pooling is on, so two
++    // equal-length groups share one tensor even when their sequence ids differ.
++    if (!mean || !params.cparams.embeddings) {
++        return false;
++    }
++
++    const bool mean_rows =
++        params.cparams.pooling_type == LLAMA_POOLING_TYPE_MEAN ||
++        (params.cparams.pooling_type == LLAMA_POOLING_TYPE_RANK &&
++            params.model &&
++            params.model->hparams.pooling_type_cls == LLAMA_POOLING_TYPE_MEAN);
++    if (!mean_rows) {
++        return false;
++    }
++
++    return mean->ne[0] == params.ubatch.n_tokens &&
++           mean->ne[1] == llm_graph_n_pooled(params.cparams, params.ubatch);
++}
++
+ void llm_graph_input_cls::set_input(const llama_ubatch * ubatch) {
+     const int64_t n_tokens     = ubatch->n_tokens;
+     const int64_t n_seqs_unq   = ubatch->n_seqs_unq;
+@@ -682,6 +704,13 @@ void llm_graph_input_attn_no_cache::set_input(const llama_ubatch * ubatch) {
+     const int64_t n_kv     = self_attn_mask.raw->ne[0];
+     const int64_t n_tokens = ubatch->n_tokens;
+ 
++    // The width was fixed when the graph was built. A reused graph does not
++    // build again, so the width in use is reported here, from the mask tensor.
++    if (exact_kv) {
++        LLAMA_LOG_INFO("%s: GEMMA_EXACT_KV enabled=1 n_kv=%d n_tokens=%d\n",
++                __func__, (int) n_kv, (int) n_tokens);
++    }
++
+     const auto fill_mask = [&](auto * data, int64_t ne, int n_swa, llama_swa_type swa_type, bool causal, const int32_t * scope) {
+         using T = std::remove_reference_t<decltype(*data)>;
+         std::fill(data, data + ne, llama_cast<T>(-INFINITY));
+@@ -1635,6 +1664,7 @@ void llm_graph_result::reset() {
+     t_embd_pooled = nullptr;
+     t_embd_span   = nullptr;
+     t_h_nextn     = nullptr;
++    t_gemma_per_layer = nullptr;
+ 
+     t_layer_inp.resize(LLAMA_MAX_LAYERS + 1);
+     std::fill(t_layer_inp.begin(), t_layer_inp.end(), nullptr);
+@@ -1692,6 +1722,9 @@ void llm_graph_result::set_outputs(const llm_graph_params & params) {
+     if (t_h_nextn != nullptr) {
+         ggml_set_output(t_h_nextn);
+     }
++    if (t_gemma_per_layer != nullptr) {
++        ggml_set_output(t_gemma_per_layer);
++    }
+     {
+         const auto & embeddings_layer_inp = params.cparams.embeddings_layer_inp;
+         for (size_t il = 0; il < embeddings_layer_inp.size() && !params.cparams.embeddings_layer_inp_dev; ++il) {
+@@ -3402,8 +3435,17 @@ llm_graph_input_attn_no_cache * llm_graph_context::build_attn_inp_no_cache() con
+     // flash attention requires an f16 mask
+     const auto type_mask = cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
+ 
+-    // note: there is no KV cache, so the KV values are the tokens of the batch, padded like the KV cache (see llama_kv_cache::get_n_kv)
+-    const int64_t n_kv = GGML_PAD(n_tokens, 256);
++    // Exact K/V length is opt-in. Unset, empty, "0", and any other value keep the
++    // 256-wide pad. The choice is made once per graph. set_input reports it on
++    // every fill, including when that graph is reused.
++    // CPU flash attention handles a partial final tile for EmbeddingGemma 2.
++    const char * exact_env = std::getenv("LLAMA_GEMMA_EXACT_KV");
++    const bool exact_requested = exact_env != nullptr && exact_env[0] == '1' && exact_env[1] == '\0';
++    const bool use_exact_kv = exact_requested &&
++        model.arch == LLM_ARCH_GEMMA_EMBEDDING2 &&
++        model.n_gpu_layers() == 0 && !cparams.offload_kqv && cparams.flash_attn;
++    const int64_t n_kv = use_exact_kv ? n_tokens : GGML_PAD(n_tokens, 256);
++    inp->exact_kv = use_exact_kv;
+ 
+     inp->self_attn_mask.raw = ggml_new_tensor_4d(ctx0, type_mask, n_kv, n_tokens, 1, 1);
+     ggml_set_input(inp->self_attn_mask.raw);
+@@ -3419,6 +3461,30 @@ llm_graph_input_attn_no_cache * llm_graph_context::build_attn_inp_no_cache() con
+     return (llm_graph_input_attn_no_cache *) res->add_input(std::move(inp));
+ }
+ 
++bool llm_graph_input_attn_no_cache::can_reuse(const llm_graph_params & params) {
++    const int64_t n_tokens = params.ubatch.n_tokens;
++    if (!self_attn_mask.raw || self_attn_mask.raw->ne[1] != n_tokens) {
++        return false;
++    }
++    // The mask width was chosen when this graph was built. A later call with the
++    // exact-length switch flipped must not reuse a padded mask of the same height.
++    const char * exact_env = std::getenv("LLAMA_GEMMA_EXACT_KV");
++    const bool exact_requested = exact_env != nullptr && exact_env[0] == '1' && exact_env[1] == '\0';
++    const bool use_exact_kv = exact_requested && params.model &&
++        params.model->arch == LLM_ARCH_GEMMA_EMBEDDING2 &&
++        params.model->n_gpu_layers() == 0 &&
++        !params.cparams.offload_kqv && params.cparams.flash_attn;
++    const int64_t n_kv = use_exact_kv ? n_tokens : GGML_PAD(n_tokens, 256);
++    if (self_attn_mask.raw->ne[0] != n_kv) {
++        return false;
++    }
++    if (self_attn_mask_swa.raw &&
++        (self_attn_mask_swa.raw->ne[1] != n_tokens || self_attn_mask_swa.raw->ne[0] != n_kv)) {
++        return false;
++    }
++    return true;
++}
++
+ ggml_tensor * llm_graph_context::build_attn(
+         llm_graph_input_attn_no_cache * inp,
+         ggml_tensor * wo,
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index af382cc3e..d407a6992 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -314,6 +314,8 @@ public:
+ 
+     void set_input(const llama_ubatch * ubatch) override;
+ 
++    bool can_reuse(const llm_graph_params & params) override;
++
+     ggml_tensor * mean; // F32 [n_batch, n_batch]
+ 
+     const llama_cparams cparams;
+@@ -410,10 +412,17 @@ public:
+ 
+     void set_input(const llama_ubatch * ubatch) override;
+ 
++    // Same token count means the same mask shape. The mask values are rewritten in set_input.
++    bool can_reuse(const llm_graph_params & params) override;
++
+     // n_tokens == n_batch, n_kv == n_tokens padded to 256
+     llm_attn_mask self_attn_mask;
+     llm_attn_mask self_attn_mask_swa;
+ 
++    // Set when this mask was built at the token count, with no 256 pad.
++    // Reported again from set_input so a reused graph still shows its width.
++    bool exact_kv = false;
++
+     const llama_hparams hparams;
+     const llama_cparams cparams;
+ };
+@@ -886,6 +895,22 @@ using llm_graph_cb = std::function<void(const llama_ubatch & ubatch, ggml_tensor
+ 
+ class llm_graph_result;
+ 
++// Which piece of an EmbeddingGemma 2 forward this graph is.
++// FULL is the single fused graph used when no layer window is selected.
++enum llm_gemma_embed_stage {
++    LLM_GEMMA_EMBED_FULL = 0,
++    LLM_GEMMA_EMBED_PROLOGUE = 1,
++    LLM_GEMMA_EMBED_WINDOW = 2,
++    LLM_GEMMA_EMBED_EPILOGUE = 3,
++};
++
++// Host checkpoints for one request. The context owns the buffers and updates
++// the pointers before each micro-batch, including when the graph is reused.
++struct llm_gemma_embed_host {
++    const float * hidden = nullptr;
++    const float * per_layer = nullptr;
++};
++
+ struct llm_graph_params {
+     const llama_model * model = nullptr;
+ 
+@@ -997,6 +1022,15 @@ struct llm_graph_params {
+             return false;
+         }
+ 
++        // A window of different layers is a different graph. Reusing it would
++        // compute the wrong layers, not a slower copy of the right ones.
++        // A sliced band stores only its own layers, so it is a different graph
++        // from the same layer range with the full checkpoint stack.
++        if (gemma_stage != other.gemma_stage || gemma_il0 != other.gemma_il0 || gemma_il1 != other.gemma_il1 ||
++            gemma_slice != other.gemma_slice) {
++            return false;
++        }
++
+         return
+             cparams.embeddings              == other.cparams.embeddings              &&
+             cparams.embeddings_nextn        == other.cparams.embeddings_nextn        &&
+@@ -1012,6 +1046,17 @@ struct llm_graph_params {
+             loras == other.loras &&
+             cross == other.cross;
+     }
++
++    // Layer-window schedule. FULL uses il0 = 0 and il1 = n_layer.
++    // The host pointer is not part of the shape: a policy can point the same
++    // graph at another request's checkpoint without building a new graph.
++    // gemma_slice selects a band-sized per-layer input. The host pointer then
++    // addresses the first float of that band, not the first layer of the stack.
++    int32_t gemma_stage = LLM_GEMMA_EMBED_FULL;
++    int32_t gemma_il0 = 0;
++    int32_t gemma_il1 = 0;
++    bool gemma_slice = false;
++    llm_gemma_embed_host * gemma_host = nullptr;
+ };
+ 
+ struct llm_graph_fused_node {
+@@ -1074,6 +1119,7 @@ public:
+     ggml_tensor * t_embd_pooled = nullptr;
+     ggml_tensor * t_embd_span   = nullptr; // [n_embd_out or 1, n_pooled], one row per span
+     ggml_tensor * t_h_nextn     = nullptr; // [n_embd, n_outputs] hidden state before final output norm
++    ggml_tensor * t_gemma_per_layer = nullptr; // prologue output, [n_embd_per_layer, n_tokens, n_layer]
+ 
+     std::vector<ggml_tensor *> t_layer_inp;
+ 
+diff --git a/src/models/gemma-embedding2.cpp b/src/models/gemma-embedding2.cpp
+index 3dcc4d9c9..d7cb81a3a 100644
+--- a/src/models/gemma-embedding2.cpp
++++ b/src/models/gemma-embedding2.cpp
+@@ -1,5 +1,52 @@
+ #include "models.h"
+ 
++#include <stdexcept>
++
++namespace {
++
++// Copies one request's checkpoint into the graph inputs. The host pointers live
++// in the context and are updated before every micro-batch, so a reused graph
++// reads the request that is about to run. When the per-layer tensor is only the
++// current band, host->per_layer already points at that band's first float.
++class llm_graph_input_gemma_ckpt : public llm_graph_input_i {
++public:
++    llm_graph_input_gemma_ckpt(llm_gemma_embed_host * host, ggml_tensor * hidden, ggml_tensor * per_layer) :
++        host(host), hidden(hidden), per_layer(per_layer) {}
++
++    void set_input(const llama_ubatch * ubatch) override {
++        GGML_UNUSED(ubatch);
++        GGML_ASSERT(host && host->hidden && hidden);
++        ggml_backend_tensor_set(hidden, host->hidden, 0, ggml_nbytes(hidden));
++        if (per_layer) {
++            GGML_ASSERT(host->per_layer);
++            ggml_backend_tensor_set(per_layer, host->per_layer, 0, ggml_nbytes(per_layer));
++        }
++    }
++
++    bool can_reuse(const llm_graph_params & params) override {
++        if (params.gemma_host != host || !hidden) {
++            return false;
++        }
++        if (hidden->ne[1] != params.ubatch.n_tokens) {
++            return false;
++        }
++        if (per_layer && per_layer->ne[1] != params.ubatch.n_tokens) {
++            return false;
++        }
++        return true;
++    }
++
++    llm_gemma_embed_host * host = nullptr;
++    ggml_tensor * hidden = nullptr;
++    ggml_tensor * per_layer = nullptr;
++};
++
++static ggml_tensor * gemma_dense_f32(ggml_context * ctx, ggml_tensor * cur) {
++    return ggml_is_contiguous(cur) ? cur : ggml_cont(ctx, cur);
++}
++
++}
++
+ void llama_model_gemma_embedding2::load_arch_hparams(llama_model_loader & ml) {
+     hparams.swa_type = LLAMA_SWA_TYPE_SYMMETRIC;
+     load_swa_pattern(ml, 6);
+@@ -78,6 +125,16 @@ std::unique_ptr<llm_graph_context> llama_model_gemma_embedding2::build_arch_grap
+ 
+ llama_model_gemma_embedding2::graph::graph(const llm_graph_params & params) :
+         llm_graph_context(params) {
++    switch (params.gemma_stage) {
++        case LLM_GEMMA_EMBED_PROLOGUE: build_prologue(); break;
++        case LLM_GEMMA_EMBED_WINDOW:   build_window(params); break;
++        case LLM_GEMMA_EMBED_EPILOGUE: build_epilogue(params); break;
++        case LLM_GEMMA_EMBED_FULL:     build_full(); break;
++        default:                       throw std::runtime_error("unknown EmbeddingGemma layer-window stage");
++    }
++}
++
++void llama_model_gemma_embedding2::graph::build_full() {
+     ggml_tensor * cur;
+     ggml_tensor * inpL;
+ 
+@@ -96,115 +153,210 @@ llama_model_gemma_embedding2::graph::graph(const llm_graph_params & params) :
+     ggml_tensor * inp_per_layer = build_inp_per_layer(inpL);
+ 
+     for (int il = 0; il < n_layer; ++il) {
+-        const int64_t n_embd_head = hparams.n_embd_head_k(il);
+-        const int64_t n_head      = hparams.n_head(il);
+-        const int64_t n_head_kv   = hparams.n_head_kv(il);
+-
+-        // norm
+-        cur = build_norm(inpL, model.layers[il].attn_norm, nullptr, LLM_NORM_RMS, il);
+-        cb(cur, "attn_norm", il);
+-
+-        // self-attention
+-        {
+-            ggml_tensor * Qcur = build_lora_mm(model.layers[il].wq, cur);
+-            ggml_tensor * Kcur = build_lora_mm(model.layers[il].wk, cur);
+-            ggml_tensor * Vcur = build_lora_mm(model.layers[il].wv, cur);
+-            cb(Qcur, "Qcur", il);
+-            cb(Kcur, "Kcur", il);
+-            cb(Vcur, "Vcur", il);
+-
+-            Qcur = ggml_reshape_3d(ctx0, Qcur, n_embd_head, n_head,    n_tokens);
+-            Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
+-            Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
+-
+-            Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, nullptr, LLM_NORM_RMS, il);
+-            Kcur = build_norm(Kcur, model.layers[il].attn_k_norm, nullptr, LLM_NORM_RMS, il);
+-            Vcur = ggml_rms_norm(ctx0, Vcur, hparams.f_norm_rms_eps);
+-            cb(Qcur, "Qcur_normed", il);
+-            cb(Kcur, "Kcur_normed", il);
+-            cb(Vcur, "Vcur_normed", il);
+-
+-            Qcur = build_rope(Qcur, inp_pos, il);
+-            Kcur = build_rope(Kcur, inp_pos, il);
+-            cb(Qcur, "Qcur_pos", il);
+-            cb(Kcur, "Kcur_pos", il);
+-
+-            cur = build_attn(inp_attn,
+-                    model.layers[il].wo, nullptr,
+-                    Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, hparams.f_attention_scale, il);
+-        }
+-
+-        if (il == n_layer - 1 && inp_out_ids) {
+-            cur  = ggml_get_rows(ctx0,  cur, inp_out_ids);
+-            inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
+-        }
+-
+-        cur = build_norm(cur, model.layers[il].attn_post_norm, nullptr, LLM_NORM_RMS, il);
+-        cb(cur, "attn_post_norm", il);
+-
+-        ggml_tensor * attn_out = ggml_add(ctx0, cur, inpL);
+-        cb(attn_out, "attn_out", il);
++        inpL = build_layer(inpL, inp_pos, inp_attn, inp_out_ids, inp_per_layer, il, 0);
++    }
+ 
+-        // feed-forward network
+-        cur = build_norm(attn_out, model.layers[il].ffn_norm, nullptr, LLM_NORM_RMS, il);
+-        cb(cur, "ffn_norm", il);
++    cur = build_norm(inpL, model.output_norm, nullptr, LLM_NORM_RMS, -1);
++    cb(cur, "result_norm", -1);
+ 
+-        cur = build_ffn(cur,
+-                model.layers[il].ffn_up,   nullptr,
+-                model.layers[il].ffn_gate, nullptr,
+-                model.layers[il].ffn_down, nullptr,
+-                nullptr,
+-                LLM_FFN_GELU, LLM_FFN_PAR, il);
+-        cb(cur, "ffn_out", il);
++    // projecting per token is equivalent to projecting after mean pooling
++    cur = build_lora_mm(model.output, cur);
++    cb(cur, "result_embd", -1);
++    res->t_embd = cur;
++}
+ 
+-        cur = build_norm(cur, model.layers[il].ffn_post_norm, nullptr, LLM_NORM_RMS, -1);
+-        cb(cur, "ffn_post_norm", il);
++void llama_model_gemma_embedding2::graph::build_prologue() {
++    ggml_tensor * inpL = build_inp_embd(model.tok_embd, sqrtf(n_embd));
++    cb(inpL, "inp_scaled", -1);
+ 
+-        cur = ggml_add(ctx0, cur, attn_out);
++    ggml_tensor * inp_per_layer = build_inp_per_layer(inpL);
+ 
+-        // per-layer embedding
+-        {
+-            ggml_tensor * pe_in = cur;
+-            cb(cur, "pe_in", il);
++    // The next graph reads a dense f32 copy. It does not alias this compute buffer.
++    inpL = gemma_dense_f32(ctx0, inpL);
++    res->t_embd = inpL;
++    res->t_gemma_per_layer = inp_per_layer;
++    ggml_build_forward_expand(gf, inp_per_layer);
++}
+ 
+-            cur = build_lora_mm(model.layers[il].per_layer_inp_gate, cur); // [n_embd_per_layer, n_tokens]
+-            cur = ggml_gelu(ctx0, cur);
++void llama_model_gemma_embedding2::graph::build_window(const llm_graph_params & params) {
++    const int il0 = params.gemma_il0;
++    const int il1 = params.gemma_il1;
++    if (il0 < 0 || il1 <= il0 || il1 > n_layer) {
++        throw std::runtime_error("EmbeddingGemma layer window is outside the model");
++    }
++    if (!params.gemma_host) {
++        throw std::runtime_error("EmbeddingGemma layer window has no checkpoint");
++    }
+ 
+-            ggml_tensor * inp_this_layer = ggml_view_2d(ctx0, inp_per_layer,
+-                    inp_per_layer->ne[0], inp_per_layer->ne[1], inp_per_layer->nb[1], il * inp_per_layer->nb[2]);
++    ggml_tensor * inpL = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd, n_tokens);
++    ggml_set_input(inpL);
++    ggml_set_name(inpL, "gemma_ckpt_hidden");
+ 
+-            if (il == n_layer - 1 && inp_out_ids) {
+-                inp_this_layer = ggml_get_rows(ctx0, inp_this_layer, inp_out_ids);
+-            }
++    const int64_t n_embd_per_layer = hparams.n_embd_per_layer;
++    // A sliced band holds layers [il0, il1). The unsliced window still holds
++    // the whole stack and indexes it by the absolute layer.
++    const int ple_base = params.gemma_slice ? il0 : 0;
++    const int64_t n_band = params.gemma_slice ? (int64_t) (il1 - il0) : (int64_t) n_layer;
++    ggml_tensor * inp_per_layer = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, n_embd_per_layer, n_tokens, n_band);
++    ggml_set_input(inp_per_layer);
++    ggml_set_name(inp_per_layer, "gemma_ckpt_per_layer");
+ 
+-            cur = ggml_mul(ctx0, cur, inp_this_layer);
+-            cur = build_lora_mm(model.layers[il].per_layer_proj, cur); // [n_embd, n_tokens]
+-            cur = build_norm(cur, model.layers[il].per_layer_post_norm, nullptr, LLM_NORM_RMS, il);
+-            cb(cur, "per_layer_embd_out", il);
++    res->add_input(std::make_unique<llm_graph_input_gemma_ckpt>(params.gemma_host, inpL, inp_per_layer));
+ 
+-            cur = ggml_add(ctx0, pe_in, cur);
++    ggml_tensor * inp_pos = build_inp_pos();
++    auto * inp_attn = build_attn_inp_no_cache();
++    // A band may use only the sliding-window mask or only the full mask.
++    // The other mask is still an input of this builder. Keep it allocated so
++    // set_input can fill it. Attention reads only the mask for each layer.
++    auto keep_mask = [&](ggml_tensor * mask) {
++        if (!mask) {
++            return;
+         }
++        ggml_set_output(mask);
++        ggml_build_forward_expand(gf, mask);
++    };
++    keep_mask(inp_attn->self_attn_mask.raw);
++    keep_mask(inp_attn->self_attn_mask_swa.raw);
++    // The last-layer row gather exists only when that layer is in this window.
++    ggml_tensor * inp_out_ids = (il1 == n_layer) ? build_inp_out_ids() : nullptr;
++
++    for (int il = il0; il < il1; ++il) {
++        inpL = build_layer(inpL, inp_pos, inp_attn, inp_out_ids, inp_per_layer, il, ple_base);
++    }
+ 
+-        // layer_scalar
+-        cur = ggml_mul(ctx0, cur, model.layers[il].out_scale);
+-        cb(cur, "out_scaled", il);
+-
+-        cur = build_cvec(cur, il);
+-        cb(cur, "l_out", il);
++    res->t_embd = gemma_dense_f32(ctx0, inpL);
++}
+ 
+-        // input for next layer
+-        inpL = cur;
++void llama_model_gemma_embedding2::graph::build_epilogue(const llm_graph_params & params) {
++    if (!params.gemma_host) {
++        throw std::runtime_error("EmbeddingGemma epilogue has no checkpoint");
+     }
+ 
+-    cur = build_norm(inpL, model.output_norm, nullptr, LLM_NORM_RMS, -1);
++    ggml_tensor * inpL = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_embd, n_tokens);
++    ggml_set_input(inpL);
++    ggml_set_name(inpL, "gemma_ckpt_hidden");
++    res->add_input(std::make_unique<llm_graph_input_gemma_ckpt>(params.gemma_host, inpL, nullptr));
++
++    ggml_tensor * cur = build_norm(inpL, model.output_norm, nullptr, LLM_NORM_RMS, -1);
+     cb(cur, "result_norm", -1);
+ 
+-    // projecting per token is equivalent to projecting after mean pooling
+     cur = build_lora_mm(model.output, cur);
+     cb(cur, "result_embd", -1);
+     res->t_embd = cur;
+ }
+ 
++ggml_tensor * llama_model_gemma_embedding2::graph::build_layer(
++        ggml_tensor * inpL,
++        ggml_tensor * inp_pos,
++        llm_graph_input_attn_no_cache * inp_attn,
++        ggml_tensor * inp_out_ids,
++        ggml_tensor * inp_per_layer,
++        int il,
++        int ple_base) {
++    const int64_t n_embd_head = hparams.n_embd_head_k(il);
++    const int64_t n_head      = hparams.n_head(il);
++    const int64_t n_head_kv   = hparams.n_head_kv(il);
++
++    // norm
++    ggml_tensor * cur = build_norm(inpL, model.layers[il].attn_norm, nullptr, LLM_NORM_RMS, il);
++    cb(cur, "attn_norm", il);
++
++    // self-attention
++    {
++        ggml_tensor * Qcur = build_lora_mm(model.layers[il].wq, cur);
++        ggml_tensor * Kcur = build_lora_mm(model.layers[il].wk, cur);
++        ggml_tensor * Vcur = build_lora_mm(model.layers[il].wv, cur);
++        cb(Qcur, "Qcur", il);
++        cb(Kcur, "Kcur", il);
++        cb(Vcur, "Vcur", il);
++
++        Qcur = ggml_reshape_3d(ctx0, Qcur, n_embd_head, n_head,    n_tokens);
++        Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
++        Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
++
++        Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, nullptr, LLM_NORM_RMS, il);
++        Kcur = build_norm(Kcur, model.layers[il].attn_k_norm, nullptr, LLM_NORM_RMS, il);
++        Vcur = ggml_rms_norm(ctx0, Vcur, hparams.f_norm_rms_eps);
++        cb(Qcur, "Qcur_normed", il);
++        cb(Kcur, "Kcur_normed", il);
++        cb(Vcur, "Vcur_normed", il);
++
++        Qcur = build_rope(Qcur, inp_pos, il);
++        Kcur = build_rope(Kcur, inp_pos, il);
++        cb(Qcur, "Qcur_pos", il);
++        cb(Kcur, "Kcur_pos", il);
++
++        cur = build_attn(inp_attn,
++                model.layers[il].wo, nullptr,
++                Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, hparams.f_attention_scale, il);
++    }
++
++    if (il == n_layer - 1 && inp_out_ids) {
++        cur  = ggml_get_rows(ctx0,  cur, inp_out_ids);
++        inpL = ggml_get_rows(ctx0, inpL, inp_out_ids);
++    }
++
++    cur = build_norm(cur, model.layers[il].attn_post_norm, nullptr, LLM_NORM_RMS, il);
++    cb(cur, "attn_post_norm", il);
++
++    ggml_tensor * attn_out = ggml_add(ctx0, cur, inpL);
++    cb(attn_out, "attn_out", il);
++
++    // feed-forward network
++    cur = build_norm(attn_out, model.layers[il].ffn_norm, nullptr, LLM_NORM_RMS, il);
++    cb(cur, "ffn_norm", il);
++
++    cur = build_ffn(cur,
++            model.layers[il].ffn_up,   nullptr,
++            model.layers[il].ffn_gate, nullptr,
++            model.layers[il].ffn_down, nullptr,
++            nullptr,
++            LLM_FFN_GELU, LLM_FFN_PAR, il);
++    cb(cur, "ffn_out", il);
++
++    cur = build_norm(cur, model.layers[il].ffn_post_norm, nullptr, LLM_NORM_RMS, -1);
++    cb(cur, "ffn_post_norm", il);
++
++    cur = ggml_add(ctx0, cur, attn_out);
++
++    // per-layer embedding
++    {
++        ggml_tensor * pe_in = cur;
++        cb(cur, "pe_in", il);
++
++        cur = build_lora_mm(model.layers[il].per_layer_inp_gate, cur); // [n_embd_per_layer, n_tokens]
++        cur = ggml_gelu(ctx0, cur);
++
++        // ple_base is 0 for the full stack. A sliced band stores layer il at
++        // index il - il0, and the model's layer number stays il.
++        const int64_t ple_index = (int64_t) il - (int64_t) ple_base;
++        GGML_ASSERT(ple_index >= 0 && ple_index < inp_per_layer->ne[2]);
++        ggml_tensor * inp_this_layer = ggml_view_2d(ctx0, inp_per_layer,
++                inp_per_layer->ne[0], inp_per_layer->ne[1], inp_per_layer->nb[1],
++                (size_t) ple_index * inp_per_layer->nb[2]);
++
++        if (il == n_layer - 1 && inp_out_ids) {
++            inp_this_layer = ggml_get_rows(ctx0, inp_this_layer, inp_out_ids);
++        }
++
++        cur = ggml_mul(ctx0, cur, inp_this_layer);
++        cur = build_lora_mm(model.layers[il].per_layer_proj, cur); // [n_embd, n_tokens]
++        cur = build_norm(cur, model.layers[il].per_layer_post_norm, nullptr, LLM_NORM_RMS, il);
++        cb(cur, "per_layer_embd_out", il);
++
++        cur = ggml_add(ctx0, pe_in, cur);
++    }
++
++    // layer_scalar
++    cur = ggml_mul(ctx0, cur, model.layers[il].out_scale);
++    cb(cur, "out_scaled", il);
++
++    cur = build_cvec(cur, il);
++    cb(cur, "l_out", il);
++
++    return cur;
++}
++
+ // equivalent to EmbeddingGemma2TextPLE in python code
+ // this model has no per-layer token embeddings, the per-layer inputs come only from the projection
+ // inpL   shape: [n_embd, n_tokens]
+diff --git a/src/models/models.h b/src/models/models.h
+index 4c05b7d78..d135d7c87 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -1040,6 +1040,21 @@ struct llama_model_gemma_embedding2 : public llama_model_base {
+         graph(const llm_graph_params & params);
+ 
+         ggml_tensor * build_inp_per_layer(ggml_tensor * inpL);
++        // ple_base is the absolute layer stored at inp_per_layer axis 2 index 0.
++        // The full stack and an unsliced window pass 0. A sliced band passes il0.
++        ggml_tensor * build_layer(
++                ggml_tensor * inpL,
++                ggml_tensor * inp_pos,
++                llm_graph_input_attn_no_cache * inp_attn,
++                ggml_tensor * inp_out_ids,
++                ggml_tensor * inp_per_layer,
++                int il,
++                int ple_base);
++
++        void build_full();
++        void build_prologue();
++        void build_window(const llm_graph_params & params);
++        void build_epilogue(const llm_graph_params & params);
+     };
+ 
+     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;

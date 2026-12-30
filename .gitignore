@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.exe
+*.dll
+*.gguf
+*.pdb
+*.obj
+*.rds
+*.Rhistory
+build/
+local-runs/

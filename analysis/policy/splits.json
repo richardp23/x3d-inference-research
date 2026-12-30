@@ -1,0 +1,1 @@
+{"group_keys":["seq_len","requests"],"held_out_seq_len":[64,65,192],"held_out_requests":[2,4,8],"method":"fixed sequence-length holdout across every request count and hardware configuration"}
