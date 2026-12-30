@@ -19,7 +19,7 @@
     "supervised scheduling"
   ],
   "language": "eng",
-  "rights": "No license granted for original material pending author approval. Third-party notices in LICENSE.md.",
+  "rights": "MITNC-1.0 for original code and original patch contributions. CC BY 4.0 for original text, figures and shared research data to the extent applicable. Third-party material retains its existing terms. See LICENSE.md.",
   "availability": "Code, tables, filtered timing evidence, diagnostic outputs, preprint, source and extended report included. Weights, host paths, executable builds and full private logs excluded.",
   "related_identifiers": [
     {

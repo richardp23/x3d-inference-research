@@ -2,6 +2,8 @@
 
 Research software and data · v1.0.0 · Richard Perez Jr. · St. John's University
 
+This independent research preprint accompanies a source-available software and data release. The [rights and attribution guide](LICENSE.md) lists the terms for each artifact.
+
 The AMD Ryzen 9 9950X3D has two eight-core chiplets with different cache capacities and frequency characteristics. I studied how processor affinity and the grouping of requests affect EmbeddingGemma 2 inference in llama.cpp and GGML. Two historical sweeps produced 21,600 timings. The second supplied 8,640 timings for supervised scheduling. On three held-out lengths, a joint tree policy achieved a geometric mean speedup of 1.016 times relative to patched fused execution. Its worst slowdown was 2.367%, compared with 16.508% for a heuristic. The chiplet predictions tied in all 36 decisions. Leaving out each length in turn raised the worst slowdown to 33.928%. In a separate comparison with clean historical upstream, six paired blocks yielded 216 timings. Processing eight requests one at a time reduced mean relative batch latency at 512 tokens by 12.47% on the V-Cache chiplet and 17.27% on the frequency chiplet. At 24 tokens, latency rose by 28.21% and 35.99%, respectively. At 24 tokens, all eight output vectors matched clean upstream run individually but differed from upstream run as a batch. These results establish a workload-dependent tradeoff on one processor. The arithmetic cause of the differences, retrieval impact and transfer to other systems remain open.
 
 [Preprint](paper/preprint.pdf) · [Extended report](paper/extended.pdf) · [Methods and intervals](bench/validation/README.md) · [Scheduler audit](analysis/policy/README.md) · [Rights](LICENSE.md)
